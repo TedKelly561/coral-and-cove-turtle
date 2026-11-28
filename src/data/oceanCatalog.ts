@@ -151,7 +151,7 @@ export const INITIAL_COLLECTIBLES: CollectibleItem[] = [
     name: 'Full Moon Nacre Sphere',
     category: 'glowing_pearl',
     zone: 'Deep Azure Channel',
-    lore: 'Rests on a velvet sponge pedestal along the whale shark’s peaceful migration path.',
+    lore: 'Rests on a velvet sponge pedestal along the great whale’s peaceful migration path.',
     position: [0, -13.5, -48],
     discovered: false,
     accentColor: '#e2e8f0',

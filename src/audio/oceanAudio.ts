@@ -26,6 +26,14 @@ class OceanAudioEngine {
     this.masterGain.connect(this.ctx.destination);
 
     this.startAmbientSoundscape();
+
+    // Go quiet when the game is in the background (another app, a locked tablet), and
+    // pick up again when it comes back.
+    document.addEventListener('visibilitychange', () => {
+      if (!this.ctx) return;
+      if (document.hidden) this.ctx.suspend().catch(() => {});
+      else this.ctx.resume().catch(() => {});
+    });
   }
 
   public setMuted(muted: boolean) {
