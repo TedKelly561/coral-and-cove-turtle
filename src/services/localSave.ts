@@ -23,13 +23,82 @@ export interface LocalSave {
 
 const KEY = 'coral-and-cove:save:v1';
 
+const isPosition = (value: unknown): value is [number, number, number] =>
+  Array.isArray(value) &&
+  value.length === 3 &&
+  value.every((n) => typeof n === 'number' && Number.isFinite(n));
+
+const WEATHER_MOODS: readonly string[] = [
+  'sunlit_calm',
+  'gentle_rain',
+  'misty_morning',
+  'gentle_currents',
+  'golden_shimmer',
+];
+
+/**
+ * Turns whatever was read from storage into a save the game can trust, or null when it is
+ * not a save at all. A damaged or half-written entry loses only its damaged parts; it must
+ * never stop the game from starting.
+ */
+export function sanitizeSave(input: unknown): LocalSave | null {
+  if (!input || typeof input !== 'object') return null;
+  const raw = input as Record<string, unknown>;
+  if (raw.version !== 1 || !Array.isArray(raw.collectibles)) return null;
+
+  const collectibles: LocalSave['collectibles'] = [];
+  for (const entry of raw.collectibles as unknown[]) {
+    const e = entry as { id?: unknown; by?: unknown } | null;
+    if (!e || typeof e.id !== 'string') continue;
+    const by = e.by === 'mom' || e.by === 'baby' || e.by === 'both' ? e.by : undefined;
+    collectibles.push(by ? { id: e.id, by } : { id: e.id });
+  }
+
+  const landmarkIds = Array.isArray(raw.landmarkIds)
+    ? (raw.landmarkIds as unknown[]).filter((id): id is string => typeof id === 'string')
+    : [];
+
+  const wildlife: LocalSave['wildlife'] = [];
+  if (Array.isArray(raw.wildlife)) {
+    for (const entry of raw.wildlife as unknown[]) {
+      const e = entry as { id?: unknown; befriended?: unknown } | null;
+      if (!e || typeof e.id !== 'string') continue;
+      wildlife.push({ id: e.id, befriended: e.befriended === true });
+    }
+  }
+
+  const finite = (value: unknown, fallback: number) =>
+    typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  const hasPositions = isPosition(raw.momPosition) && isPosition(raw.babyPosition);
+  const celebratedTotal = finite(raw.celebratedTotal, -1);
+
+  return {
+    version: 1,
+    savedAt: typeof raw.savedAt === 'string' ? raw.savedAt : '',
+    collectibles,
+    landmarkIds,
+    wildlife,
+    seaweedEaten: Math.max(0, Math.floor(finite(raw.seaweedEaten, 0))),
+    dayTimeHours: Math.min(23.9, Math.max(0, finite(raw.dayTimeHours, 10.5))),
+    weatherMood: (WEATHER_MOODS.includes(raw.weatherMood as string)
+      ? raw.weatherMood
+      : 'sunlit_calm') as WeatherMood,
+    ...(hasPositions
+      ? {
+          momPosition: raw.momPosition as [number, number, number],
+          babyPosition: raw.babyPosition as [number, number, number],
+        }
+      : {}),
+    completionCelebrated: raw.completionCelebrated === true,
+    ...(celebratedTotal >= 0 ? { celebratedTotal } : {}),
+  };
+}
+
 export function loadLocalSave(): LocalSave | null {
   try {
     const raw = window.localStorage.getItem(KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as LocalSave;
-    if (parsed?.version !== 1 || !Array.isArray(parsed.collectibles)) return null;
-    return parsed;
+    return sanitizeSave(JSON.parse(raw));
   } catch {
     // Private browsing, blocked storage or a damaged entry: start fresh.
     return null;

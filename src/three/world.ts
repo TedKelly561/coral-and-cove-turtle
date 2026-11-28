@@ -526,6 +526,7 @@ export interface OceanEnvironmentRig {
     seenId: string | null;
     alsoBefriended: string[];
   };
+  syncFriends: (list: readonly { id: string; befriended?: boolean }[]) => void;
 }
 
 export function buildOceanWorld(
@@ -1494,6 +1495,21 @@ export function buildOceanWorld(
   // all friends. Sing to them from close by, or (seahorses and octopuses) simply come near.
   const newFriends = { pufferfish: false, seahorse: false, octopus: false };
   const alsoBefriended: string[] = [];
+  const befriendNow = (id: string) => {
+    if (!alsoBefriended.includes(id)) alsoBefriended.push(id);
+  };
+  /**
+   * Tells the world which of the small animals are already friends (from the saved game or
+   * from this visit), so their halos and manners match the journal. The journal is the
+   * record; a friendship is announced every frame its condition holds until it shows here.
+   */
+  const syncFriends = (list: readonly { id: string; befriended?: boolean }[]) => {
+    for (const w of list) {
+      if (w.id === 'wildlife-pufferfish') newFriends.pufferfish = Boolean(w.befriended);
+      else if (w.id === 'wildlife-seahorse') newFriends.seahorse = Boolean(w.befriended);
+      else if (w.id === 'wildlife-octopus') newFriends.octopus = Boolean(w.befriended);
+    }
+  };
 
   // 10B-2. Pufferfish: each potters around its own patch of reef and puffs up when a
   // turtle swims close.
@@ -1770,7 +1786,8 @@ export function buildOceanWorld(
     alsoBefriended: string[];
   } => {
     let activeReaction: string | null = null;
-    let newlyBefriendedId: string | null = null;
+    // Kept for callers; every friendship now arrives in alsoBefriended.
+    const newlyBefriendedId: string | null = null;
     // An animal spotted this frame but not (yet) befriended.
     let seenId: string | null = null;
     // Friendships made this frame by the newer animals. A list, so one is never lost when
@@ -1992,7 +2009,7 @@ export function buildOceanWorld(
             b.vel.addScaledVector(_vec3B.normalize(), dt * 5.2);
           }
           activeReaction = 'Reef fish gathering in a friendly halo around the turtles';
-          if (turtleCallTimer > 0) newlyBefriendedId = 'wildlife-reef-school';
+          if (turtleCallTimer > 0) befriendNow('wildlife-reef-school');
         } else if (nearestSpeed > 5.0) {
           _vec3B.subVectors(b.pos, nearestTurtle).normalize();
           b.vel.addScaledVector(_vec3B, dt * 11.0);
@@ -2074,8 +2091,7 @@ export function buildOceanWorld(
       const near = Math.min(_vec3B.distanceTo(momPos), _vec3B.distanceTo(babyPos));
       if (near < 9) seenId = 'wildlife-pufferfish';
       if (near < 7.5 && turtleCallTimer > 0) {
-        if (!newFriends.pufferfish) alsoBefriended.push('wildlife-pufferfish');
-        newFriends.pufferfish = true;
+        if (!newFriends.pufferfish) befriendNow('wildlife-pufferfish');
       }
       const startled = near < 3.4 && !newFriends.pufferfish;
       pf.puff = THREE.MathUtils.damp(pf.puff, startled ? 1 : 0, startled ? 6 : 1.5, dt);
@@ -2104,9 +2120,8 @@ export function buildOceanWorld(
       if ((near < 7.5 && turtleCallTimer > 0) || near < 2.4) {
         if (!newFriends.seahorse) {
           seahorses.forEach((other) => (other.twirl = 1));
-          alsoBefriended.push('wildlife-seahorse');
+          befriendNow('wildlife-seahorse');
         }
-        newFriends.seahorse = true;
       }
       if (near < 7.5 && turtleCallTimer > 0) sh.twirl = 1;
       sh.twirl = Math.max(0, sh.twirl - dt * 0.45);
@@ -2131,8 +2146,7 @@ export function buildOceanWorld(
       const near = Math.min(oc.group.position.distanceTo(momPos), oc.group.position.distanceTo(babyPos));
       if (near < 9) seenId = 'wildlife-octopus';
       if ((near < 7.5 && turtleCallTimer > 0) || near < 2.8) {
-        if (!newFriends.octopus) alsoBefriended.push('wildlife-octopus');
-        newFriends.octopus = true;
+        if (!newFriends.octopus) befriendNow('wildlife-octopus');
       }
       const greeting = newFriends.octopus && near < 6;
       oc.blush = THREE.MathUtils.damp(oc.blush, greeting ? 1 : 0, 3, dt);
@@ -2240,7 +2254,7 @@ export function buildOceanWorld(
         activeReaction = 'Spotted Manta Ray bowing its wings in friendship';
         if (turtleCallTimer > 0 || dTurtle < 5.5) {
           m.befriended = true;
-          newlyBefriendedId = 'wildlife-manta';
+          befriendNow('wildlife-manta');
         }
       }
       m.friendHaloMat.opacity = THREE.MathUtils.damp(
@@ -2277,7 +2291,7 @@ export function buildOceanWorld(
         activeReaction = 'Spotted Eagle Ray banking overhead in greeting';
         if (turtleCallTimer > 0 || dTurtle < 5.5) {
           r.befriended = true;
-          newlyBefriendedId = 'wildlife-manta';
+          befriendNow('wildlife-manta');
         }
       }
       r.friendHaloMat.opacity = THREE.MathUtils.damp(
@@ -2301,7 +2315,7 @@ export function buildOceanWorld(
       if (turtleCallTimer > 0) {
         d.escortTimer = 7.0;
         d.befriended = true;
-        newlyBefriendedId = 'wildlife-dolphin';
+        befriendNow('wildlife-dolphin');
       }
       if (d.escortTimer > 0) {
         d.escortTimer -= dt;
@@ -2352,7 +2366,7 @@ export function buildOceanWorld(
       activeReaction = 'Majestic Humpback Whale gliding peacefully alongside the turtles!';
       if (turtleCallTimer > 0 || wsDist < 8.0) {
         whaleShark.befriended = true;
-        newlyBefriendedId = 'wildlife-whaleshark';
+        befriendNow('wildlife-whaleshark');
       }
     }
     whaleShark.friendHaloMat.opacity = THREE.MathUtils.damp(
@@ -2412,7 +2426,7 @@ export function buildOceanWorld(
       j.mat.emissiveIntensity = THREE.MathUtils.damp(j.mat.emissiveIntensity, proxGlow, 4, dt);
       if (dJ < 8.5) {
         activeReaction = 'Moon Jellyfish glowing with friendship bioluminescence';
-        if (turtleCallTimer > 0) newlyBefriendedId = 'wildlife-jellyfish';
+        if (turtleCallTimer > 0) befriendNow('wildlife-jellyfish');
       }
     });
 
@@ -2439,5 +2453,6 @@ export function buildOceanWorld(
     whaleShark,
     jellyfishList,
     updateEnvironment,
+    syncFriends,
   };
 }

@@ -5,7 +5,7 @@ import { DriveFileEntry, SavedOceanJournal } from '../types/game';
 export const SCOPES = ['https://www.googleapis.com/auth/drive.file'];
 
 // Firebase settings are never committed. They come from either:
-//   1. firebase-applet-config.json at the project root (git-ignored; AI Studio generates it), or
+//   1. firebase-applet-config.json at the project root (git-ignored), or
 //   2. VITE_FIREBASE_* variables in .env.local (see .env.example).
 const localConfigFiles = import.meta.glob<FirebaseOptions>('../../firebase-applet-config.json', {
   eager: true,
@@ -34,7 +34,7 @@ const firebaseConfig = loadFirebaseConfig();
 export const isDriveConfigured = firebaseConfig !== null;
 
 export const DRIVE_NOT_CONFIGURED_MESSAGE =
-  'Google Drive saves are not set up for this copy of the game. Add your Firebase settings to .env.local (see .env.example).';
+  'Google Drive saves are not switched on for this copy of the game. Your progress still saves on this device.';
 
 // Firebase is a large library and only the optional Drive feature needs it, so it is
 // fetched on demand (and never, when no settings are present).

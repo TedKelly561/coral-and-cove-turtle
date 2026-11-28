@@ -12,6 +12,7 @@ import {
 import {
   deleteDriveFile,
   DRIVE_NOT_CONFIGURED_MESSAGE,
+  isDriveConfigured,
   googleSignIn,
   initAuth,
   listOceanDriveFiles,
@@ -38,6 +39,8 @@ interface SanctuaryJournalModalProps {
   onToggleAutoCycleTime: () => void;
   onToggleMute: () => void;
   onClose: () => void;
+  /** Text for the close button, e.g. "Back to Title". */
+  closeLabel?: string;
   onCaptureSnapshot: () => string;
   onTeleportToZone: (x: number, y: number, z: number) => void;
   onGetPositions: () => { mom: [number, number, number]; baby: [number, number, number] };
@@ -62,6 +65,7 @@ export const SanctuaryJournalModal: React.FC<SanctuaryJournalModalProps> = ({
   onToggleAutoCycleTime,
   onToggleMute,
   onClose,
+  closeLabel = 'Resume Swimming',
   onCaptureSnapshot,
   onTeleportToZone,
   onGetPositions,
@@ -251,7 +255,7 @@ export const SanctuaryJournalModal: React.FC<SanctuaryJournalModalProps> = ({
     setPreviewSnapshotUrl(dataUrl);
 
     if (needsAuth) {
-      setStatusMessage('Postcard captured! Sign in with Google below to save it to Google Drive.');
+      setStatusMessage('Postcard captured! Sign in with Google to save it to Google Drive.');
       return;
     }
 
@@ -282,7 +286,7 @@ export const SanctuaryJournalModal: React.FC<SanctuaryJournalModalProps> = ({
       aria-modal="true"
       aria-label="Sanctuary Compendium and Cloud Journal"
     >
-      <div className="relative w-full max-w-5xl max-h-[88vh] flex flex-col rounded-2xl bg-slate-900 border border-slate-800 text-slate-100 shadow-2xl overflow-hidden">
+      <div className="relative w-full max-w-5xl max-h-[88dvh] flex flex-col rounded-2xl bg-slate-900 border border-slate-800 text-slate-100 shadow-2xl overflow-hidden">
         {/* Modal Header */}
         <div className="flex items-center justify-between gap-4 px-6 py-5 border-b border-slate-800">
           <div>
@@ -301,16 +305,16 @@ export const SanctuaryJournalModal: React.FC<SanctuaryJournalModalProps> = ({
           <div className="flex items-center gap-3">
             <button
               onClick={onClose}
-              className="px-4 py-2 text-xs font-semibold text-slate-950 bg-teal-400 hover:bg-teal-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-4 py-2 min-h-11 text-xs font-semibold text-slate-950 bg-teal-400 hover:bg-teal-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Resume Swimming (Esc)
+              {closeLabel}
             </button>
           </div>
         </div>
 
         {/* Navigation Tabs + Fast Travel Bar */}
         <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-3 bg-slate-950/60 border-b border-slate-800">
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800">
+          <div role="tablist" className="flex flex-wrap items-center gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800">
             {(
               [
                 ['collectibles', 'Treasures & Shells'],
@@ -319,11 +323,15 @@ export const SanctuaryJournalModal: React.FC<SanctuaryJournalModalProps> = ({
                 ['settings', 'Weather & Settings'],
                 ['drive', 'Google Drive & Postcards'],
               ] as const
-            ).map(([key, label]) => (
+            )
+              .filter(([key]) => key !== 'drive' || isDriveConfigured)
+              .map(([key, label]) => (
               <button
                 key={key}
+                role="tab"
+                aria-selected={activeTab === key}
                 onClick={() => setActiveTab(key)}
-                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3.5 py-1.5 min-h-10 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === key
                     ? 'bg-teal-500/20 text-teal-300 border border-teal-500/30'
                     : 'text-slate-400 hover:text-slate-100'
@@ -451,18 +459,32 @@ export const SanctuaryJournalModal: React.FC<SanctuaryJournalModalProps> = ({
                 <div
                   key={w.id}
                   className={`p-5 rounded-xl border ${
-                    w.discovered
-                      ? 'bg-slate-950/90 border-teal-500/40'
-                      : 'bg-slate-950/40 border-slate-800'
+                    w.befriended
+                      ? 'bg-slate-950/90 border-amber-400/50'
+                      : w.discovered
+                        ? 'bg-slate-950/90 border-teal-500/40'
+                        : 'bg-slate-950/40 border-slate-800'
                   }`}
                 >
-                  <div className="flex items-center gap-2 text-xs text-slate-400 mb-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 mb-1">
                     <span className="italic">{w.species}</span>
                     <span aria-hidden="true">·</span>
                     <span>{w.temperament}</span>
                     <span aria-hidden="true">·</span>
-                    <span className={w.discovered ? 'text-teal-300 font-medium' : 'text-slate-500'}>
-                      {w.discovered ? 'Met in Sanctuary' : 'Swim Out to Meet'}
+                    <span
+                      className={`whitespace-nowrap shrink-0 ${
+                        w.befriended
+                          ? 'text-amber-300 font-semibold'
+                          : w.discovered
+                            ? 'text-teal-300 font-medium'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {w.befriended
+                        ? '★ Friend'
+                        : w.discovered
+                          ? 'Met · sing nearby'
+                          : 'Swim Out to Meet'}
                     </span>
                   </div>
                   <h3 className="text-lg font-semibold text-white">{w.name}</h3>
@@ -910,14 +932,15 @@ export const SanctuaryJournalModal: React.FC<SanctuaryJournalModalProps> = ({
                       Tranquil Ocean Soundscape
                     </h3>
                     <p className="text-xs text-slate-400 mt-1">
-                      Toggle gentle ocean surf, underwater harmonic harp chimes, and singing dolphin
-                      calls.
+                      Gentle ocean surf, underwater harp chimes and turtle songs. Your choice is
+                      remembered on this device.
                     </p>
                   </div>
                   <div>
                     <button
                       onClick={onToggleMute}
-                      className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-teal-300 cursor-pointer"
+                      aria-pressed={isMuted}
+                      className="px-4 py-2 min-h-11 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-teal-300 cursor-pointer"
                     >
                       {isMuted ? 'Unmute Ocean Audio' : 'Mute Ocean Audio'}
                     </button>

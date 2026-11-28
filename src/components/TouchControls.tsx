@@ -60,7 +60,7 @@ function Joystick({ label, onChange }: { label: string; onChange: (x: number, y:
       className="relative rounded-full bg-slate-950/55 border border-teal-300/40 shadow-xl"
       style={{ width: PAD_SIZE, height: PAD_SIZE, touchAction: 'none' }}
     >
-      <span className="absolute -top-5 left-0 right-0 text-center text-[11px] font-semibold text-teal-100 drop-shadow">
+      <span className="absolute -top-5 left-0 right-0 text-center text-xs font-semibold text-teal-100 drop-shadow">
         {label}
       </span>
       <div
@@ -162,7 +162,11 @@ export function TouchControls({ onSteer, onVertical, onSing, onRoll, onMunch }: 
       {upDown('baby', 'Baby', true)}
       <div
         className="absolute inset-x-0 bottom-0 z-20 flex items-end justify-between px-4 pb-4 pointer-events-none select-none"
-        style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+        style={{
+          paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
+          paddingLeft: 'max(1rem, env(safe-area-inset-left))',
+          paddingRight: 'max(1rem, env(safe-area-inset-right))',
+        }}
       >
         <div className="pointer-events-auto">{stickAndActions('mom', 'Mom', false)}</div>
         <div className="pointer-events-auto">{stickAndActions('baby', 'Baby', true)}</div>

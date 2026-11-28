@@ -115,6 +115,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
     touch: Record<'mom' | 'baby', { turn: number; forward: number; vertical: number }>;
     collectibleObjs: CollectibleObject3D[];
     requestMunch: boolean;
+    pendingPositions: { mom: THREE.Vector3; baby: THREE.Vector3 } | null;
   }>({
     renderer: null,
     scene: null,
@@ -134,6 +135,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
     },
     collectibleObjs: [],
     requestMunch: false,
+    pendingPositions: null,
   });
 
   useImperativeHandle(ref, () => ({
@@ -199,8 +201,19 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
       ],
     }),
     setPositions: (mom, baby) => {
-      simRef.current.momPos.set(mom[0], mom[1], mom[2]);
-      simRef.current.babyPos.set(baby[0], baby[1], baby[2]);
+      const valid = (p: unknown): p is [number, number, number] =>
+        Array.isArray(p) && p.length === 3 && p.every((v) => typeof v === 'number' && Number.isFinite(v));
+      if (!valid(mom) || !valid(baby)) return;
+      const place = (p: [number, number, number], clearance: number) => {
+        const x = THREE.MathUtils.clamp(p[0], -85, 85);
+        const z = THREE.MathUtils.clamp(p[2], -85, 85);
+        return new THREE.Vector3(x, Math.max(groundHeightAt(x, z) + clearance, p[1]), z);
+      };
+      const next = { mom: place(mom, 0.48), baby: place(baby, 0.36) };
+      simRef.current.momPos.copy(next.mom);
+      simRef.current.babyPos.copy(next.baby);
+      // Applied again on the first frame of play: the title screen moves the turtles about.
+      simRef.current.pendingPositions = next;
     },
   }));
 
@@ -234,9 +247,10 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
     renderer.toneMappingExposure = 1.12;
     // Resolution adapts while playing (see the frame-rate check in the loop).
     const minPixelRatio = isTouchDevice ? 0.7 : 1;
-    let pixelRatio = isSoftwareGl
+    const maxPixelRatio = isSoftwareGl
       ? 1
       : Math.min(window.devicePixelRatio, isTouchDevice ? 1.25 : 2);
+    let pixelRatio = maxPixelRatio;
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = !lightGraphics;
@@ -317,6 +331,17 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
     // Dedicated Hydrodynamic Flipper-Tip Bubble Trail & Vortex Particle System
     const bubbleTrailSystem = new TurtleBubbleTrailSystem(scene, lightGraphics);
 
+    // When each treasure or landmark was last reported as found. React state is the record
+    // of what has been found; this only stops the same find being announced on every frame
+    // while that state catches up. The catalog objects themselves are never changed here.
+    const reportedAt = new Map<string, number>();
+    const justReported = (id: string) => {
+      const at = reportedAt.get(id);
+      return at !== undefined && performance.now() - at < 1500;
+    };
+    const isCollected = (id: string) =>
+      propsRef.current.collectibles.find((c) => c.id === id)?.discovered ?? false;
+
     // Collectible 3D Models
     const collectibleObjs: CollectibleObject3D[] = propsRef.current.collectibles.map((item) => {
       const gy = groundHeightAt(item.position[0], item.position[2]);
@@ -362,12 +387,19 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
     const onPointerDown = (e: PointerEvent) => {
       if (propsRef.current.screenState !== 'playing') return;
       const rect = renderer.domElement.getBoundingClientRect();
-      _pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const fracX = (e.clientX - rect.left) / rect.width;
       _pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-
-      _raycaster.setFromCamera(_pointerNdc, mainCamera);
+      if (propsRef.current.cameraMode === 'split_screen') {
+        // Each half of the screen has its own camera: Mom's on the left, Baby's on the right.
+        const leftHalf = fracX < 0.5;
+        _pointerNdc.x = (leftHalf ? fracX : fracX - 0.5) * 4 - 1;
+        _raycaster.setFromCamera(_pointerNdc, leftHalf ? splitCamMom : splitCamBaby);
+      } else {
+        _pointerNdc.x = fracX * 2 - 1;
+        _raycaster.setFromCamera(_pointerNdc, mainCamera);
+      }
       const activeCollectibleGroups = collectibleObjs
-        .filter((c) => !c.item.discovered && c.group.visible)
+        .filter((c) => !isCollected(c.item.id) && !justReported(c.item.id) && c.group.visible)
         .map((c) => c.group);
 
       const hits = _raycaster.intersectObjects(activeCollectibleGroups, true);
@@ -379,8 +411,8 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
         const clickedId = obj?.userData?.collectibleId as string | undefined;
         if (clickedId) {
           const targetObj = collectibleObjs.find((c) => c.item.id === clickedId);
-          if (targetObj && !targetObj.item.discovered) {
-            targetObj.item.discovered = true;
+          if (targetObj) {
+            reportedAt.set(clickedId, performance.now());
             oceanAudio.playTreasureChime();
             // Emit celebratory rising bubble burst around the selected treasure
             for (let b = 0; b < 24; b++) {
@@ -418,9 +450,19 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
     const justPressedKeys = new Set<string>();
     const prevPadButtons: boolean[][] = [[], []];
 
+    // Keys the game uses that would otherwise also press a focused button or scroll.
+    const GAME_KEYS_WITH_BROWSER_ACTIONS = new Set([
+      'Space', 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+      'PageUp', 'PageDown', 'Slash', 'Period', 'Comma',
+    ]);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const code = e.code;
+      if (propsRef.current.screenState === 'playing' && GAME_KEYS_WITH_BROWSER_ACTIONS.has(code)) {
+        e.preventDefault();
+        // Swimming up with Space must not re-press the last button that was clicked.
+        if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
+      }
       if (!heldKeys.has(code)) {
         justPressedKeys.add(code);
       }
@@ -463,6 +505,10 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onWindowBlur);
+    const onVisibilityChange = () => {
+      if (document.hidden) onWindowBlur();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('resize', onResize);
 
     // Kinematics State for Mother ("Kaimana") and Baby ("Lani")
@@ -493,12 +539,37 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
     let isDisposed = false;
     let camHeldUnderwater = false;
     let leader: 'mom' | 'baby' | 'none' = 'mom';
+    // Seconds since each player last steered. A turtle only starts following after a short
+    // pause, so a thumb crossing the middle of a stick does not hand over the lead.
+    let p1IdleTime = 10;
+    let p2IdleTime = 10;
+    const STEER_GRACE = 0.6;
+    let lastSteered: 'mom' | 'baby' = 'mom';
+    // Last frame's answers, for input handled before this frame's are worked out.
+    let babyFollowsPrev = true;
+    let momFollowsPrev = false;
+    // Moves a follower toward its spot: eases in when close, and when far swims there at
+    // a steady pace instead of covering the gap in one jump.
+    const FOLLOW_MAX_SPEED = 10;
+    const glideToward = (pos: THREE.Vector3, target: THREE.Vector3, dist: number, dt: number) => {
+      if (dist < 0.0001) return;
+      const step = Math.min(dist * Math.min(1, dt * 3), FOLLOW_MAX_SPEED * dt);
+      pos.addScaledVector(_vec3C.copy(target).sub(pos), step / dist);
+    };
+    // Smoothly turns an angle toward a target the short way round.
+    const dampAngle = (current: number, target: number, lambda: number, dt: number) => {
+      const diff = Math.atan2(Math.sin(target - current), Math.cos(target - current));
+      return current + diff * (1 - Math.exp(-lambda * dt));
+    };
     let wreckCamBlend = 0;
     let momWreckBlend = 0;
     let babyWreckBlend = 0;
     let perfSeconds = 0;
     let perfFrames = 0;
     let perfWarmedUp = false;
+    let perfFpsBeforeDrop = 0;
+    let perfUselessDrops = 0;
+    let perfSettled = false;
     const clock = new THREE.Clock();
 
     function afterDraw(cb: () => void) {
@@ -531,9 +602,23 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
         perfFrames += 1;
         if (perfSeconds >= 2) {
           const fps = perfFrames / perfSeconds;
-          if (perfWarmedUp && fps < 42 && pixelRatio > minPixelRatio) {
-            pixelRatio = Math.max(minPixelRatio, pixelRatio - 0.15);
-            renderer.setPixelRatio(pixelRatio);
+          if (perfWarmedUp && !perfSettled) {
+            if (perfFpsBeforeDrop > 0) {
+              // Did the last step down actually help? If two in a row did not, the device
+              // is limited by something else (a 30 fps cap, say), so give the pixels back.
+              perfUselessDrops = fps < perfFpsBeforeDrop * 1.08 ? perfUselessDrops + 1 : 0;
+              perfFpsBeforeDrop = 0;
+              if (perfUselessDrops >= 2) {
+                pixelRatio = Math.min(maxPixelRatio, pixelRatio + 0.3);
+                renderer.setPixelRatio(pixelRatio);
+                perfSettled = true;
+              }
+            }
+            if (!perfSettled && fps < 42 && pixelRatio > minPixelRatio) {
+              perfFpsBeforeDrop = fps;
+              pixelRatio = Math.max(minPixelRatio, pixelRatio - 0.15);
+              renderer.setPixelRatio(pixelRatio);
+            }
           }
           perfWarmedUp = true;
           perfSeconds = 0;
@@ -618,8 +703,19 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
 
       // Poll PC Gamepads
       const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
-      const pad1 = gamepads[0] || null;
-      const pad2 = gamepads[1] || null;
+      // The first connected controller is Mom's and the second is Baby's, whichever
+      // slots the browser put them in.
+      let pad1: Gamepad | null = null;
+      let pad2: Gamepad | null = null;
+      for (let g = 0; g < gamepads.length; g++) {
+        const pad = gamepads[g];
+        if (!pad || !pad.connected) continue;
+        if (!pad1) pad1 = pad;
+        else if (!pad2) {
+          pad2 = pad;
+          break;
+        }
+      }
 
       const applyDeadzone = (val: number, dz = 0.16) =>
         Math.abs(val) < dz ? 0 : (val - Math.sign(val) * dz) / (1 - dz);
@@ -642,6 +738,26 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
       let p2Boost = false;
       let isSinglePlayerBaby = false;
       let isSinglePlayerMom = false;
+
+      if (currentProps.screenState !== 'playing') {
+        // The on-screen sticks are hidden outside play, so a finger that was down when
+        // the game paused can never report lifting. Clear it here.
+        simRef.current.externalVerticalDir = 0;
+        simRef.current.touch.mom.turn = 0;
+        simRef.current.touch.mom.forward = 0;
+        simRef.current.touch.mom.vertical = 0;
+        simRef.current.touch.baby.turn = 0;
+        simRef.current.touch.baby.forward = 0;
+        simRef.current.touch.baby.vertical = 0;
+      } else if (simRef.current.pendingPositions) {
+        // Saved positions are applied as play begins (the title screen animates the turtles).
+        const pending = simRef.current.pendingPositions;
+        simRef.current.pendingPositions = null;
+        momPos.copy(pending.mom);
+        babyPos.copy(pending.baby);
+        p1IdleTime = 10;
+        p2IdleTime = 10;
+      }
 
       if (currentProps.screenState === 'playing') {
         // --- PLAYER 1: MOTHER TURTLE ("KAIMANA") INPUT ---
@@ -712,7 +828,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
           simRef.current.momBarrelRoll = 1.0;
           oceanAudio.playBarrelRollBubbles(true);
           // A follower copies the leader's roll.
-          if (leader === 'mom') {
+          if (babyFollowsPrev) {
             simRef.current.babyBarrelRoll = 1.0;
           }
         }
@@ -736,8 +852,11 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
           dt
         );
 
-        momPos.x += Math.sin(momHeading) * momSpeed * dt;
-        momPos.z += Math.cos(momHeading) * momSpeed * dt;
+        // While she is tagging along behind Baby, the follow step below moves her.
+        if (!momFollowsPrev) {
+          momPos.x += Math.sin(momHeading) * momSpeed * dt;
+          momPos.z += Math.cos(momHeading) * momSpeed * dt;
+        }
         momPos.y += p1Vertical * 3.6 * dt;
 
         if (getCurrentVectorAt(momPos.x, momPos.y, momPos.z, _currentVec)) {
@@ -844,7 +963,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
         if (p2BarrelRoll && simRef.current.babyBarrelRoll <= 0.05) {
           simRef.current.babyBarrelRoll = 1.0;
           oceanAudio.playBarrelRollBubbles(false);
-          if (leader === 'baby') simRef.current.momBarrelRoll = 1.0;
+          if (momFollowsPrev) simRef.current.momBarrelRoll = 1.0;
         }
 
         const p1HasManualInput =
@@ -861,34 +980,59 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
           p2Boost ||
           p2BarrelRoll;
 
+        p1IdleTime = p1HasManualInput ? 0 : p1IdleTime + dt;
+        p2IdleTime = p2HasManualInput ? 0 : p2IdleTime + dt;
+        const p1Active = p1IdleTime < STEER_GRACE;
+        const p2Active = p2IdleTime < STEER_GRACE;
+        if (p1Active && !p2Active) lastSteered = 'mom';
+        else if (p2Active && !p1Active) lastSteered = 'baby';
+
+        // Riding on Mom's shell: only while Baby's player is not steering her away.
+        const isRiding = currentProps.piggybackActive && !p2Active;
+
         // Who leads. In "auto" it is whoever was steered most recently, so a player who
         // swims only Baby is never pulled back to Mom: Mom comes along behind her instead.
         if (currentProps.followMode === 'mom_leads') leader = 'mom';
         else if (currentProps.followMode === 'baby_leads') leader = 'baby';
         else if (currentProps.followMode === 'free') leader = 'none';
         else {
-          if (leader === 'none') leader = 'mom';
-          if (p2HasManualInput && !p1HasManualInput) leader = 'baby';
-          else if (p1HasManualInput && !p2HasManualInput) leader = 'mom';
+          if (leader === 'none') leader = lastSteered;
+          if (p2Active && !p1Active) leader = 'baby';
+          else if (p1Active && !p2Active) leader = 'mom';
+          if (isRiding) leader = 'mom';
         }
         // A turtle follows only while its own player is not steering it.
-        const babyFollows = leader === 'mom' && !p2HasManualInput;
-        const momFollows = leader === 'baby' && !p1HasManualInput;
+        const babyFollows = leader === 'mom' && !p2Active;
+        const momFollows = leader === 'baby' && !p1Active && !isRiding;
+        babyFollowsPrev = babyFollows || isRiding;
+        momFollowsPrev = momFollows;
 
-        // Camera focus: the fixed Mom and Baby views, or the leader while the other tags along.
-        isSinglePlayerBaby = currentProps.cameraMode === 'follow_baby' || momFollows;
+        // Camera focus: the fixed Mom and Baby views; the leader while the other tags along;
+        // and when the two are far apart with only one being steered, that one.
+        const farApart = momPos.distanceTo(babyPos) > 16 && p1Active !== p2Active;
+        isSinglePlayerBaby =
+          currentProps.cameraMode === 'follow_baby' ||
+          momFollows ||
+          (farApart && !babyFollows && !isRiding && lastSteered === 'baby');
         isSinglePlayerMom =
           currentProps.cameraMode === 'follow_mom' ||
-          (leader === 'mom' && !p2HasManualInput && p1HasManualInput);
+          babyFollows ||
+          isRiding ||
+          (farApart && !momFollows && lastSteered === 'mom');
 
         prevBabySpeed = babySpeed;
 
-        if (currentProps.piggybackActive && !p2HasManualInput && leader !== 'baby') {
+        if (isRiding) {
           _vec3A
             .set(0, 0.72, -0.15)
             .applyAxisAngle(_vec3B.set(0, 1, 0), momHeading)
             .add(momPos);
-          babyPos.lerp(_vec3A, Math.min(1, dt * 10));
+          // Snug on the shell when close; swims over at a steady pace when far away.
+          const distToShell = babyPos.distanceTo(_vec3A);
+          if (distToShell > 0.0001) {
+            const step = Math.min(distToShell * Math.min(1, dt * 10), 12 * dt);
+            babyPos.addScaledVector(_vec3C.copy(_vec3A).sub(babyPos), step / distToShell);
+          }
           babyHeading = THREE.MathUtils.damp(babyHeading, momHeading, 8, dt);
           babyPitch = THREE.MathUtils.damp(babyPitch, momPitch, 8, dt);
           babyRoll = THREE.MathUtils.damp(babyRoll, momRoll, 8, dt);
@@ -902,9 +1046,11 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
           const distToSlot = babyPos.distanceTo(_vec3A);
           // If Mom is far away (e.g. single-player Mom swimming across the map), Baby swims toward Mom smoothly at its own pace
           // instead of snapping or rubberbanding
-          const followSpeedRate = Math.min(6.5, 2.2 + distToSlot * 0.45);
-          babyPos.lerp(_vec3A, Math.min(1, dt * Math.min(3.0, followSpeedRate)));
-          babyHeading = THREE.MathUtils.damp(babyHeading, momHeading, 4.5, dt);
+          // When she has a long way to go she faces where she is swimming.
+          const babyFaceTarget =
+            distToSlot > 5 ? Math.atan2(_vec3A.x - babyPos.x, _vec3A.z - babyPos.z) : momHeading;
+          glideToward(babyPos, _vec3A, distToSlot, dt);
+          babyHeading = dampAngle(babyHeading, babyFaceTarget, 4.5, dt);
           babyPitch = THREE.MathUtils.damp(babyPitch, momPitch, 4.5, dt);
           babyRoll = THREE.MathUtils.damp(
             babyRoll,
@@ -912,7 +1058,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
             4.0,
             dt
           );
-          babySpeed = Math.min(7.0, Math.max(momSpeed, distToSlot * 0.95));
+          babySpeed = Math.min(FOLLOW_MAX_SPEED, Math.max(momSpeed, distToSlot * 0.95));
         } else {
           // Independent baby control: Player 2 swims freely with zero tether or pull toward Mom!
           const isBabyRolling = simRef.current.babyBarrelRoll > 0;
@@ -949,7 +1095,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
           babyLandT
         );
         const babyMaxY = babyFootprint.maxGroundY > 0 ? babyMinY : 0.22;
-        if (!currentProps.piggybackActive) {
+        if (!isRiding) {
           babyPos.y = THREE.MathUtils.clamp(babyPos.y, babyMinY, Math.max(babyMinY, babyMaxY));
           if (babyLandT > 0) {
             const slopePitch = -Math.atan2(
@@ -970,22 +1116,23 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
 
         // Impassable Solid Obstacles (Shipwrecks & Coconut Cove Lighthouse)
         resolveSolidObstacles(babyPos, 0.65);
-        if (!currentProps.piggybackActive) resolveSoftObstacles(babyPos, 0.45, dt);
+        if (!isRiding) resolveSoftObstacles(babyPos, 0.45, dt);
 
         // Mom tags along when Baby leads: she glides to a spot just behind and beside Baby,
         // at her own pace, and is never dragged while her player is steering.
-        if (momFollows && !currentProps.piggybackActive) {
+        if (momFollows) {
           _vec3A
             .set(-3.2, -0.15, -2.0)
             .applyAxisAngle(_vec3B.set(0, 1, 0), babyHeading)
             .add(babyPos);
           const distToSlot = momPos.distanceTo(_vec3A);
-          const followRate = Math.min(6.5, 2.2 + distToSlot * 0.45);
-          momPos.lerp(_vec3A, Math.min(1, dt * Math.min(3.0, followRate)));
-          momHeading = THREE.MathUtils.damp(momHeading, babyHeading, 4.5, dt);
+          const momFaceTarget =
+            distToSlot > 5 ? Math.atan2(_vec3A.x - momPos.x, _vec3A.z - momPos.z) : babyHeading;
+          glideToward(momPos, _vec3A, distToSlot, dt);
+          momHeading = dampAngle(momHeading, momFaceTarget, 4.5, dt);
           momPitch = THREE.MathUtils.damp(momPitch, babyPitch, 4.5, dt);
           momRoll = THREE.MathUtils.damp(momRoll, Math.sin(elapsed * 1.8) * 0.08, 4.0, dt);
-          momSpeed = Math.min(7.0, Math.max(babySpeed, distToSlot * 0.95));
+          momSpeed = Math.min(FOLLOW_MAX_SPEED, Math.max(babySpeed, distToSlot * 0.95));
           // Same seabed, surface and obstacle limits as when she is steered.
           const followFootprint = sampleFootprintGround(momPos.x, momPos.z, momHeading, 1.5, 1.3);
           momPos.y = THREE.MathUtils.clamp(
@@ -999,7 +1146,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
 
         // Keep the two shells from passing through each other. The follower gives way
         // (Baby, unless Mom is the one following), except while riding on Mom's back.
-        if (!currentProps.piggybackActive) {
+        if (!isRiding) {
           const sepX = babyPos.x - momPos.x;
           const sepZ = babyPos.z - momPos.z;
           const sepY = babyPos.y - momPos.y;
@@ -1254,6 +1401,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
       collectibleObjs.forEach((cObj, idx) => {
         const syncedItem = currentProps.collectibles[idx];
         const isDiscovered = syncedItem ? syncedItem.discovered : cObj.item.discovered;
+        const alreadyReported = justReported(cObj.item.id);
 
         if (!cObj.group.visible && isDiscovered && cObj.fadeProgress >= 0.99) {
           return;
@@ -1269,9 +1417,9 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
         const dBaby = cObj.group.position.distanceTo(babyPos);
         const minDist = Math.min(dMom, dBaby);
 
-        if (!isDiscovered && minDist < 4.2 && currentProps.screenState === 'playing') {
+        if (!isDiscovered && !alreadyReported && minDist < 4.2 && currentProps.screenState === 'playing') {
           const who = dMom < 4.2 && dBaby < 4.2 ? 'both' : dMom < dBaby ? 'mom' : 'baby';
-          cObj.item.discovered = true;
+          reportedAt.set(cObj.item.id, performance.now());
           oceanAudio.playTreasureChime();
           for (let k = 0; k < 20; k++) {
             bubbleTrailSystem.spawnParticle(
@@ -1296,8 +1444,8 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
             );
           }
           currentProps.onDiscoverCollectible(cObj.item.id, who);
-        } else if (!isDiscovered && minDist < 8.5) {
-          nearbyPrompt = `Swim close or click ${cObj.item.name} to collect it`;
+        } else if (!isDiscovered && !alreadyReported && minDist < 8.5) {
+          nearbyPrompt = `Swim close or ${isTouchDevice ? "tap" : "click"} ${cObj.item.name} to collect it`;
         }
 
         // Smoothly open chest lid AND fade the entire treasure object away once discovered!
@@ -1331,14 +1479,15 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
           group.position.distanceTo(momPos),
           group.position.distanceTo(babyPos)
         );
-        if (!isInspected && dMin < 6.2 && currentProps.screenState === 'playing') {
-          landmark.inspected = true;
+        if (!isInspected && !justReported(landmark.id) && dMin < 6.2 && currentProps.screenState === 'playing') {
+          reportedAt.set(landmark.id, performance.now());
           oceanAudio.playTreasureChime();
           currentProps.onInspectLandmark(landmark.id);
         }
       });
 
       // 12. Update Interactive Marine Wildlife & Friendship States
+      worldRig.syncFriends(currentProps.wildlife);
       const { activeReaction, newlyBefriendedId, seenId, alsoBefriended } =
         worldRig.updateEnvironment(
         dt,
@@ -1429,7 +1578,8 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
             currentProps.onMeetWildlife('wildlife-jellyfish', activeCallTimer > 0);
           }
         });
-        if (momPos.distanceTo(_vec3A.set(12, -3.5, -14)) < 9.5) {
+        _vec3A.set(12, -3.5, -14);
+        if (Math.min(momPos.distanceTo(_vec3A), babyPos.distanceTo(_vec3A)) < 9.5) {
           currentProps.onMeetWildlife('wildlife-reef-school', activeCallTimer > 0);
         }
       }
@@ -1651,6 +1801,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('resize', onResize);
       bubbleTrailSystem.dispose();
       textures.dispose();

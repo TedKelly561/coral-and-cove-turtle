@@ -25,6 +25,7 @@ import { OceanCanvas, OceanCanvasHandle } from './components/OceanCanvas';
 import { SanctuaryJournalModal } from './components/SanctuaryJournalModal';
 import { TouchControls } from './components/TouchControls';
 import { oceanAudio } from './audio/oceanAudio';
+import { isDriveConfigured } from './services/googleDrive';
 import {
   clearLocalSave,
   hasProgress,
@@ -86,7 +87,29 @@ export default function App() {
   };
   const [piggybackActive, setPiggybackActive] = useState<boolean>(false);
   const [isDockCollapsed, setIsDockCollapsed] = useState<boolean>(true);
-  const [isMuted, setIsMuted] = useState<boolean>(false);
+  // Sound on or off. Remembered on this device.
+  const [isMuted, setIsMuted] = useState<boolean>(() => {
+    let muted = false;
+    try {
+      muted = window.localStorage.getItem('coral-and-cove:muted') === '1';
+    } catch {
+      // Storage unavailable: start with sound on.
+    }
+    oceanAudio.setMuted(muted);
+    return muted;
+  });
+  const handleToggleMute = () => {
+    const nextMute = !isMuted;
+    setIsMuted(nextMute);
+    oceanAudio.setMuted(nextMute);
+    try {
+      window.localStorage.setItem('coral-and-cove:muted', nextMute ? '1' : '0');
+    } catch {
+      // Not saved; the choice still applies for this visit.
+    }
+  };
+  // Where the journal was opened from, so closing it returns there.
+  const [journalFromTitle, setJournalFromTitle] = useState<boolean>(false);
   const [journalInitialTab, setJournalInitialTab] = useState<
     'collectibles' | 'wildlife' | 'chronicles' | 'settings' | 'drive'
   >('collectibles');
@@ -146,27 +169,42 @@ export default function App() {
     nearbyPrompt: null,
   });
 
+  // Discovery banners wait their turn: two finds in the same moment are shown one after
+  // the other instead of the second replacing the first before anyone can read it.
+  type DiscoveryBanner = NonNullable<GameHudState['recentDiscovery']>;
   const discoveryToastTimer = useRef<number | null>(null);
+  const bannerQueue = useRef<DiscoveryBanner[]>([]);
+  const bannerShowing = useRef<boolean>(false);
+
+  const showNextBanner = useCallback(() => {
+    const next = bannerQueue.current.shift();
+    if (!next) {
+      bannerShowing.current = false;
+      setHud((prev) => ({ ...prev, recentDiscovery: null }));
+      return;
+    }
+    bannerShowing.current = true;
+    setHud((prev) => ({ ...prev, recentDiscovery: next }));
+    // Shorter turns while others are waiting, so a busy reef does not fall far behind.
+    const showFor = bannerQueue.current.length > 0 ? 3000 : 4800;
+    discoveryToastTimer.current = window.setTimeout(() => showNextBanner(), showFor);
+  }, []);
 
   const triggerDiscoveryBanner = useCallback(
     (
       title: string,
       subtitle: string,
-      category: NonNullable<GameHudState['recentDiscovery']>['category'],
+      category: DiscoveryBanner['category'],
       lore?: string
     ) => {
-      if (discoveryToastTimer.current) {
-        clearTimeout(discoveryToastTimer.current);
-      }
-      setHud((prev) => ({
-        ...prev,
-        recentDiscovery: { title, subtitle, category, lore },
-      }));
-      discoveryToastTimer.current = window.setTimeout(() => {
-        setHud((prev) => ({ ...prev, recentDiscovery: null }));
-      }, 4800);
+      const queue = bannerQueue.current;
+      // The same announcement is never queued twice, and the queue stays short.
+      if (queue.some((b) => b.title === title)) return;
+      queue.push({ title, subtitle, category, lore });
+      if (queue.length > 4) queue.splice(0, queue.length - 4);
+      if (!bannerShowing.current) showNextBanner();
     },
-    []
+    [showNextBanner]
   );
 
   const handleDiscoverCollectible = useCallback(
@@ -404,6 +442,7 @@ export default function App() {
         oceanAudio.init();
         setScreenState('playing');
         setShowControlsHint(true);
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       } else if (screenState === 'playing' && e.code === 'KeyH') {
         setIsDockCollapsed((prev) => !prev);
       } else if (screenState === 'playing' && e.code === 'KeyJ') {
@@ -464,7 +503,7 @@ export default function App() {
   const chroniclesCount = landmarks.filter((l) => l.inspected).length;
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden select-none bg-slate-950">
+    <div className="relative w-screen h-dvh overflow-hidden select-none bg-slate-950">
       {/* Full-Viewport 3D Ocean Sanctuary WebGL Canvas */}
       <OceanCanvas
         ref={oceanRef}
@@ -510,12 +549,18 @@ export default function App() {
         <div className="fixed inset-0 z-20 flex flex-col justify-between p-8 md:p-14 pointer-events-none bg-gradient-to-t from-slate-950/85 via-slate-950/25 to-slate-950/60">
           <div className="flex flex-wrap items-center justify-between gap-4 text-xs text-slate-300">
             <div className="flex items-center gap-3 px-3.5 py-2 rounded-lg bg-slate-950/80 border border-slate-800">
-              <span>Player 1 (Mother Kaimana): {controllers.p1Name}</span>
+              <span>
+                Player 1 (Mother Kaimana): {isTouchDevice && !controllers.p1Connected ? 'Left stick' : controllers.p1Name}
+              </span>
               <span aria-hidden="true">·</span>
-              <span>Player 2 (Baby Lani): {controllers.p2Name}</span>
+              <span>
+                Player 2 (Baby Lani): {isTouchDevice && !controllers.p2Connected ? 'Right stick' : controllers.p2Name}
+              </span>
             </div>
             <div className="px-3.5 py-2 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300">
-              Two-Player PC Controller &amp; Shared Keyboard Supported
+              {isTouchDevice
+                ? 'Your discoveries save on this device as you play'
+                : 'Two controllers or one shared keyboard · progress saves as you play'}
             </div>
           </div>
 
@@ -600,7 +645,7 @@ export default function App() {
 
             <p className="text-sm md:text-base text-slate-200/90 leading-relaxed max-w-xl mx-auto">
               Swim together through sunlit coral gardens, munch tender kelp, do bubbly barrel
-              rolls, befriend singing dolphins &amp; gentle whale sharks, and visit the Coconut Cove
+              rolls, befriend playful dolphins &amp; a gentle humpback whale, and visit the Coconut Cove
               Lighthouse &amp; Sea Turtle Hatchery.
             </p>
 
@@ -609,9 +654,8 @@ export default function App() {
                 onClick={handleStartGame}
                 className="px-8 py-3.5 text-sm font-semibold text-slate-950 bg-teal-400 hover:bg-teal-300 rounded-xl shadow-lg transition-transform active:scale-95 cursor-pointer"
               >
-                {hasSavedProgress
-                  ? 'Continue Your Odyssey (Enter / Space)'
-                  : 'Dive Into the Sanctuary (Enter / Space)'}
+                {hasSavedProgress ? 'Continue Your Odyssey' : 'Dive Into the Sanctuary'}
+                {!isTouchDevice && ' (Enter / Space)'}
               </button>
               {hasSavedProgress && (
                 <button
@@ -628,6 +672,7 @@ export default function App() {
               <button
                 onClick={() => {
                   oceanAudio.init();
+                  setJournalFromTitle(true);
                   setJournalInitialTab('settings');
                   setScreenState('paused');
                 }}
@@ -635,22 +680,26 @@ export default function App() {
               >
                 Weather &amp; Settings
               </button>
-              <button
-                onClick={() => {
-                  oceanAudio.init();
-                  setJournalInitialTab('drive');
-                  setScreenState('paused');
-                }}
-                className="px-5 py-3.5 text-sm font-medium text-slate-100 bg-slate-900/90 hover:bg-slate-800 border border-slate-700 rounded-xl transition-colors cursor-pointer"
-              >
-                Google Drive Saves &amp; Postcards
-              </button>
+              {isDriveConfigured && (
+                <button
+                  onClick={() => {
+                    oceanAudio.init();
+                    setJournalFromTitle(true);
+                    setJournalInitialTab('drive');
+                    setScreenState('paused');
+                  }}
+                  className="px-5 py-3.5 text-sm font-medium text-slate-100 bg-slate-900/90 hover:bg-slate-800 border border-slate-700 rounded-xl transition-colors cursor-pointer"
+                >
+                  Google Drive Saves &amp; Postcards
+                </button>
+              )}
             </div>
           </div>
 
           <div className="text-center text-xs text-slate-300 tracking-wide">
-            Left Stick / WASD Move · Swim Up: A / RT / D-Pad Up / Space · Dive Down: B / LT / D-Pad
-            Down / C · Barrel Roll: LB / B · Munch Seaweed: G · Sing &amp; Befriend: Y / E
+            {isTouchDevice
+              ? 'Thumb sticks swim · ▲ ▼ at the screen edges rise and dive · tap Sing near an animal to make a friend'
+              : 'Mom: W A S D, Space up, C down, E sing, B roll, Q boost · Baby: arrows, Enter up, Right Shift down, M sing, comma roll, N boost · G munch seaweed · controllers work too'}
           </div>
         </div>
       )}
@@ -740,9 +789,9 @@ export default function App() {
                   setJournalInitialTab('collectibles');
                   setScreenState('paused');
                 }}
-                className="px-3.5 py-2 text-xs font-medium text-slate-100 bg-slate-950/85 hover:bg-slate-900 border border-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3.5 py-2 min-h-11 text-xs font-medium text-slate-100 bg-slate-950/85 hover:bg-slate-900 border border-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Compendium &amp; Map ({chestsFound + shellsFound + pearlsAndArtifactsFound}/
+                Compendium ({chestsFound + shellsFound + pearlsAndArtifactsFound}/
                 {collectibles.length})
               </button>
 
@@ -751,28 +800,27 @@ export default function App() {
                   setJournalInitialTab('settings');
                   setScreenState('paused');
                 }}
-                className="px-3.5 py-2 text-xs font-medium text-sky-200 bg-slate-950/85 hover:bg-slate-900 border border-sky-500/30 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3.5 py-2 min-h-11 text-xs font-medium text-sky-200 bg-slate-950/85 hover:bg-slate-900 border border-sky-500/30 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Weather &amp; Settings
               </button>
 
-              <button
-                onClick={() => {
-                  setJournalInitialTab('drive');
-                  setScreenState('paused');
-                }}
-                className="px-3.5 py-2 text-xs font-medium text-teal-300 bg-slate-950/85 hover:bg-slate-900 border border-teal-500/30 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Google Drive &amp; Postcard
-              </button>
+              {isDriveConfigured && (
+                <button
+                  onClick={() => {
+                    setJournalInitialTab('drive');
+                    setScreenState('paused');
+                  }}
+                  className="px-3.5 py-2 min-h-11 text-xs font-medium text-teal-300 bg-slate-950/85 hover:bg-slate-900 border border-teal-500/30 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Google Drive &amp; Postcard
+                </button>
+              )}
 
               <button
-                onClick={() => {
-                  const nextMute = !isMuted;
-                  setIsMuted(nextMute);
-                  oceanAudio.setMuted(nextMute);
-                }}
-                className="px-3 py-2 text-xs font-medium text-slate-300 hover:text-white bg-slate-950/85 hover:bg-slate-900 border border-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={handleToggleMute}
+                aria-pressed={isMuted}
+                className="px-3 py-2 min-h-11 text-xs font-medium text-slate-300 hover:text-white bg-slate-950/85 hover:bg-slate-900 border border-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {isMuted ? 'Sound Off' : 'Sound On'}
               </button>
@@ -782,19 +830,23 @@ export default function App() {
           {/* =====================================================================
               UNIFIED COLLAPSIBLE BOTTOM CONTROL DOCK & COMPACT TOAST NOTIFICATIONS
              ===================================================================== */}
-          <div className="mx-auto w-full max-w-[min(940px,94vw)] flex flex-col items-center pointer-events-auto">
+          <div
+            className={`mx-auto w-full flex flex-col items-center pointer-events-auto ${
+              isTouchDevice ? 'max-w-[min(940px,calc(100vw-500px))] min-w-[300px]' : 'max-w-[min(940px,94vw)]'
+            }`}
+          >
             {/* COMPACT WORD POP-UPS & DISCOVERY TOASTS (Positioned at bottom, clear of central view & Zen mode) */}
             <div className="w-full max-w-md mx-auto text-center space-y-1.5 mb-2 pointer-events-none transition-all duration-300">
               {hud.recentDiscovery && (
                 <div className="px-4 py-2 rounded-xl bg-slate-950/90 border border-teal-400/40 text-slate-100 shadow-xl inline-block max-w-full">
-                  <p className="text-[10px] font-medium text-teal-300 tracking-wide uppercase">
+                  <p className="text-xs font-medium text-teal-300 tracking-wide uppercase">
                     {hud.recentDiscovery.subtitle}
                   </p>
                   <p className="text-sm font-semibold text-white font-display leading-tight">
                     {hud.recentDiscovery.title}
                   </p>
                   {hud.recentDiscovery.lore && (
-                    <p className="text-[11px] text-slate-300 mt-0.5 leading-snug line-clamp-2">
+                    <p className="text-xs text-slate-300 mt-0.5 leading-snug line-clamp-2">
                       {hud.recentDiscovery.lore}
                     </p>
                   )}
@@ -816,34 +868,48 @@ export default function App() {
 
             <button
               onClick={() => setIsDockCollapsed((prev) => !prev)}
-              className="px-4 py-1 text-xs font-medium text-slate-300 hover:text-white bg-slate-950/90 border border-b-0 border-slate-800 rounded-t-lg transition-colors cursor-pointer"
+              aria-expanded={!isDockCollapsed}
+              className={`px-4 text-xs font-medium text-slate-300 hover:text-white bg-slate-950/90 border border-b-0 border-slate-800 rounded-t-lg transition-colors cursor-pointer ${
+                isTouchDevice ? 'py-2.5 min-h-11' : 'py-1'
+              }`}
             >
-              {isDockCollapsed ? '▴ Show Sanctuary Controls (H)' : '▾ Hide Controls · Zen Mode (H)'}
+              {isDockCollapsed ? '▴ More Controls' : '▾ Hide Controls'}
+              {!isTouchDevice && ' (H)'}
             </button>
 
             {!isDockCollapsed && (
-              <div className="w-full px-4 py-3 rounded-2xl bg-slate-950/90 border border-slate-800 shadow-2xl space-y-2.5 text-xs">
+              <div
+                className={`w-full px-4 py-3 rounded-2xl bg-slate-950/90 border border-slate-800 shadow-2xl space-y-2.5 text-xs ${
+                  isTouchDevice ? '[&_button]:min-h-10 max-h-[55dvh] overflow-y-auto' : ''
+                }`}
+              >
                 {/* Row 1: Up/Down Swim Controls, Munch Seaweed, Barrel Roll, Sing & Befriend, and Camera View */}
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  {/* Explicit Interactive Up / Down Swim Buttons + Shortcut Hints */}
-                  <div className="flex items-center gap-1.5 bg-slate-900 p-1 rounded-lg border border-slate-800">
+                  {/* Explicit Interactive Up / Down Swim Buttons + Shortcut Hints (touch screens have their own) */}
+                  <div
+                    className={`items-center gap-1.5 bg-slate-900 p-1 rounded-lg border border-slate-800 ${
+                      isTouchDevice ? 'hidden' : 'flex'
+                    }`}
+                  >
                     <button
                       onPointerDown={() => oceanRef.current?.setExternalVertical(1)}
                       onPointerUp={() => oceanRef.current?.setExternalVertical(0)}
                       onPointerLeave={() => oceanRef.current?.setExternalVertical(0)}
+                      onPointerCancel={() => oceanRef.current?.setExternalVertical(0)}
                       className="px-3 py-1.5 rounded-md bg-teal-500/20 hover:bg-teal-500/30 border border-teal-500/40 text-teal-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                       title="Hold to Swim Up toward the water surface (Controller: A / RT / D-Pad Up · Keyboard: Space / R)"
                     >
-                      ▲ Swim Up (A / RT / Space)
+                      ▲ Swim Up (Space)
                     </button>
                     <button
                       onPointerDown={() => oceanRef.current?.setExternalVertical(-1)}
                       onPointerUp={() => oceanRef.current?.setExternalVertical(0)}
                       onPointerLeave={() => oceanRef.current?.setExternalVertical(0)}
+                      onPointerCancel={() => oceanRef.current?.setExternalVertical(0)}
                       className="px-3 py-1.5 rounded-md bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                       title="Hold to Dive Down toward the sandy seabed (Controller: B / LT / D-Pad Down · Keyboard: C / F / Shift)"
                     >
-                      ▼ Dive Down (B / LT / C)
+                      ▼ Dive Down (C)
                     </button>
                   </div>
 
@@ -851,7 +917,7 @@ export default function App() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       onClick={() => oceanRef.current?.triggerMunchSeaweed()}
-                      className="px-3 py-1.5 rounded-lg bg-lime-500/20 hover:bg-lime-500/30 border border-lime-400/40 text-lime-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      className={`${isTouchDevice ? 'hidden ' : ''}px-3 py-1.5 rounded-lg bg-lime-500/20 hover:bg-lime-500/30 border border-lime-400/40 text-lime-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer`}
                       title="Stop and nibble tender green seaweed!"
                     >
                       Munch Seaweed (G)
@@ -859,10 +925,10 @@ export default function App() {
 
                     <button
                       onClick={() => oceanRef.current?.triggerBarrelRoll('both')}
-                      className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      className={`${isTouchDevice ? 'hidden ' : ''}px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer`}
                       title="Perform a bubbly 360-degree underwater barrel roll (Controller: LB · Keyboard: B)"
                     >
-                      Barrel Roll (LB / B)
+                      Barrel Roll (B)
                     </button>
 
                     <button
@@ -870,10 +936,10 @@ export default function App() {
                         oceanRef.current?.triggerTurtleSong('mom');
                         window.setTimeout(() => oceanRef.current?.triggerTurtleSong('baby'), 240);
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                      title="Sing a harmonic call to befriend dolphins, manta rays, and whale sharks (Controller: Y · Keyboard: E)"
+                      className={`${isTouchDevice ? 'hidden ' : ''}px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer`}
+                      title="Sing a harmonic call to befriend dolphins, manta rays and the whale (Controller: Y · Keyboard: E)"
                     >
-                      Sing &amp; Befriend (Y / E)
+                      Sing &amp; Befriend (E)
                     </button>
 
                     <button
@@ -884,10 +950,17 @@ export default function App() {
                           : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
                       }`}
                     >
-                      {piggybackActive ? 'Riding Mom’s Shell' : 'Ride on Mom (P)'}
+                      {piggybackActive ? 'Riding Mom’s Shell' : isTouchDevice ? 'Ride on Mom' : 'Ride on Mom (P)'}
                     </button>
                   </div>
                 </div>
+
+                {!isTouchDevice && (
+                  <p className="text-slate-400">
+                    Baby Lani: arrow keys swim · Enter up · Right Shift down · M sing · comma roll ·
+                    N boost. Mom Kaimana boosts with Q.
+                  </p>
+                )}
 
                 {/* Row 2: Camera Modes, Solar Cycle Scrubber, & Island / Reef Quick-Swim */}
                 <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-800/80">
@@ -1069,7 +1142,15 @@ export default function App() {
         followMode={followMode}
         onChangeFollowMode={handleChangeFollowMode}
         currentZone={hud.currentZone}
-        onClose={() => setScreenState('playing')}
+        closeLabel={journalFromTitle ? 'Back to Title' : isTouchDevice ? 'Resume Swimming' : 'Resume Swimming (Esc)'}
+        onClose={() => {
+          if (journalFromTitle) {
+            setJournalFromTitle(false);
+            setScreenState('title');
+          } else {
+            setScreenState('playing');
+          }
+        }}
         onChangeWeatherMood={(mood) => {
           setWeatherMood(mood);
           setHud((prev) => ({ ...prev, weatherMood: mood }));
@@ -1085,11 +1166,7 @@ export default function App() {
             return next;
           });
         }}
-        onToggleMute={() => {
-          const nextMute = !isMuted;
-          setIsMuted(nextMute);
-          oceanAudio.setMuted(nextMute);
-        }}
+        onToggleMute={handleToggleMute}
         onCaptureSnapshot={() => oceanRef.current?.captureSnapshot() || ''}
         onTeleportToZone={(x, y, z) => oceanRef.current?.teleportToZone(x, y, z)}
         onGetPositions={() =>

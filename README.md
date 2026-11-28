@@ -16,19 +16,39 @@ Then open http://localhost:3000.
 
 ## Controls
 
-- Player 1 (Mother Kaimana): WASD
-- Player 2 (Baby Lani): arrow keys
-- Two game controllers are also supported
+On a tablet or phone, thumb sticks appear in the bottom corners (Mom on the left, Baby on the right), with ▲ ▼ buttons at the screen edges to rise and dive, and Sing, Roll and Munch buttons beside the sticks. Tap a treasure to collect it.
+
+On a keyboard:
+
+| | Mom (Kaimana) | Baby (Lani) |
+|---|---|---|
+| Swim | W A S D | Arrow keys |
+| Up / down | Space / C | Enter / Right Shift |
+| Sing (make friends) | E | M |
+| Barrel roll | B | Comma |
+| Boost | Q | N |
+
+G munches seaweed, P toggles riding on Mom's shell, H shows or hides the control dock, J opens the journal and Esc pauses. Two game controllers also work: the first one connected is Mom's.
+
+**Swimming Together** (under Weather & Settings) chooses who leads: Take Turns, Baby Leads, Mom Leads or Swim Free.
+
+## Saving and offline play
+
+Progress saves in the browser as you play, on that device only. "Start Fresh" on the title screen erases it. Sound on/off and the Swimming Together choice are remembered too.
+
+Once the game has been opened online one time, it also opens with no internet: a service worker (`src/sw.template.js`, filled in by `vite.config.ts` at build time) keeps a copy on the device. A new version is picked up the next time the game is opened online.
 
 ## Google Drive saves (optional)
 
-The game runs without any keys. To switch on "Google Drive Saves & Postcards", copy `.env.example` to `.env.local` and fill in your Firebase web app settings. `.env.local` and `firebase-applet-config.json` are git-ignored on purpose: do not commit them.
+The game runs without any keys. The Drive buttons stay hidden until it is set up. To switch on "Google Drive Saves & Postcards", copy `.env.example` to `.env.local` and fill in your Firebase web app settings. `.env.local` and `firebase-applet-config.json` are git-ignored on purpose: do not commit them.
 
 ## Scripts
 
 - `npm run dev`: start the dev server
 - `npm run build`: production build into `dist/`
 - `npm run lint`: type-check
+- `npm test`: unit tests (saved-game checks and catalog ids)
+- `npm run preview`: serve the production build locally
 
 ## Hosting
 
