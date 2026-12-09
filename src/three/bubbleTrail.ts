@@ -45,7 +45,11 @@ export class TurtleBubbleTrailSystem {
   private cursor: number = 0;
 
   constructor(scene: THREE.Scene, isSoftwareGl: boolean) {
-    const geo = new THREE.SphereGeometry(0.12, 12, 12);
+    // Bubbles are tiny on screen: a low-poly sphere looks the same on tablets and costs a
+    // fifth of the triangles (there are up to 480 of them).
+    const geo = isSoftwareGl
+      ? new THREE.SphereGeometry(0.12, 7, 5)
+      : new THREE.SphereGeometry(0.12, 12, 12);
     const mat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
       emissive: 0x0284c7,

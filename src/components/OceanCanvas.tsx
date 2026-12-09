@@ -32,6 +32,7 @@ import {
   sampleFootprintGround,
 } from '../three/world';
 import { TurtleBubbleTrailSystem } from '../three/bubbleTrail';
+import { mergeStaticMeshes } from '../three/mergeStatic';
 import { oceanAudio } from '../audio/oceanAudio';
 
 // Module-scope reusable math helpers for Zero GC in the animation loop
@@ -346,6 +347,10 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
     const collectibleObjs: CollectibleObject3D[] = propsRef.current.collectibles.map((item) => {
       const gy = groundHeightAt(item.position[0], item.position[2]);
       const obj = createCollectibleModel(item, textures, gy);
+      // Only the lid and the glowing core move on their own; bake the rest.
+      const moving: THREE.Object3D[] = [obj.glowCore];
+      if (obj.lidPivot) moving.push(obj.lidPivot);
+      mergeStaticMeshes(obj.group, moving);
       scene.add(obj.group);
       return obj;
     });
@@ -354,6 +359,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
     const landmarkGroups = propsRef.current.landmarks.map((lm) => {
       const gy = groundHeightAt(lm.position[0], lm.position[2]);
       const grp = createStoryLandmarkModel(lm, gy, textures);
+      mergeStaticMeshes(grp);
       scene.add(grp);
       return { landmark: lm, group: grp };
     });
@@ -370,6 +376,13 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
         const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         materials.forEach((mat) => {
           const physical = mat as THREE.MeshPhysicalMaterial;
+          if (physical.isMeshPhysicalMaterial) {
+            // Clear-coat, rainbow sheen and fabric sheen each add a second lighting
+            // pass to every pixel. On a tablet screen they are barely visible.
+            physical.clearcoat = 0;
+            physical.iridescence = 0;
+            physical.sheen = 0;
+          }
           if (physical.isMeshPhysicalMaterial && physical.transmission > 0) {
             physical.transmission = 0;
             physical.transparent = true;
@@ -589,10 +602,36 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
       frameId = window.setTimeout(poll, 5);
     }
 
+    // Frame-rate readout for testing on a device: add ?fps to the address to show it.
+    const fpsReadout = new URLSearchParams(window.location.search).has('fps')
+      ? document.createElement('div')
+      : null;
+    let fpsFrames = 0;
+    let fpsSeconds = 0;
+    if (fpsReadout) {
+      fpsReadout.style.cssText =
+        'position:fixed;top:4px;left:50%;transform:translateX(-50%);z-index:9999;' +
+        'padding:2px 8px;border-radius:6px;background:rgba(0,0,0,0.6);color:#fff;' +
+        'font:12px ui-monospace,monospace;pointer-events:none';
+      document.body.appendChild(fpsReadout);
+    }
+
     function tick() {
       if (isDisposed) return;
       const rawDt = clock.getDelta();
       const dt = Math.min(rawDt, 0.05);
+
+      if (fpsReadout) {
+        fpsFrames += 1;
+        fpsSeconds += rawDt;
+        if (fpsSeconds >= 0.5) {
+          fpsReadout.textContent =
+            `${Math.round(fpsFrames / fpsSeconds)} fps · ` +
+            `${renderer.info.render.calls} draws · res ${pixelRatio.toFixed(2)}`;
+          fpsFrames = 0;
+          fpsSeconds = 0;
+        }
+      }
 
       // Adaptive resolution: if the device cannot hold about 42 frames a second,
       // render fewer pixels. Checked every 2 seconds, after a short warm-up, and never
@@ -1795,6 +1834,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
 
     return () => {
       isDisposed = true;
+      fpsReadout?.remove();
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeStaticMeshes } from './mergeStatic';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { OceanTextureLibrary } from './textures';
 import { CollectibleItem, StoryLandmark } from '../types/game';
@@ -2343,6 +2344,8 @@ export function createCoralCrab(textures: OceanTextureLibrary): {
     }
   });
 
+  // Pincers and legs move; the shell, eyes and the rest are baked together.
+  mergeStaticMeshes(group, [leftPincer, rightPincer, ...legs]);
   return { group, leftPincer, rightPincer, legs };
 }
 
@@ -2643,6 +2646,9 @@ export function createStarfish(colorHex: number): {
     }
   }
 
+  // Each arm curls as one piece, so its 20 spines, granules and tube feet are baked
+  // into it (3 meshes per arm instead of 20).
+  armMeshes.forEach((arm) => mergeStaticMeshes(arm));
   return { group, mat, armMeshes, baseRotations };
 }
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeStaticMeshes } from './mergeStatic';
 import { OceanTextureLibrary } from './textures';
 import {
   EdibleSeaweedPatch,
@@ -814,6 +815,7 @@ export function buildOceanWorld(
     }
     if (gy > 0.2) {
       const palm = createCoconutPalm(cfg.x, gy - 0.1, cfg.z, cfg.h, cfg.lean, cfg.dir, textures);
+      mergeStaticMeshes(palm);
       scene.add(palm);
     }
   });
@@ -982,12 +984,14 @@ export function buildOceanWorld(
   // 4. Two Sunken Shipwrecks
   const galleonY = groundHeightAt(-38, -26);
   const galleonWreck = createShipwreck([-38, galleonY - 0.2, -26], 0.62, 1.15, textures);
+  mergeStaticMeshes(galleonWreck);
   scene.add(galleonWreck);
   WRECKS.length = 0;
   registerWreck(galleonWreck);
 
   const brigantineY = groundHeightAt(30, -42);
   const brigantineWreck = createShipwreck([30, brigantineY - 0.2, -42], -0.85, 0.95, textures);
+  mergeStaticMeshes(brigantineWreck);
   scene.add(brigantineWreck);
   registerWreck(brigantineWreck);
 
@@ -1364,6 +1368,9 @@ export function buildOceanWorld(
 
   // 7B. Bioluminescent Grotto: rock ring, entrance arches and glowing crystals
   const grotto = createGrotto(groundHeightAt, !lightGraphics);
+  // Its glow pulses through shared materials and only the motes move, so the ~270
+  // rocks, lichens and crystals can be baked into a handful of meshes.
+  mergeStaticMeshes(grotto.group, [grotto.motes]);
   scene.add(grotto.group);
 
   // 8. Gentle Ocean Current Stream & Plankton Shimmer Particles
