@@ -33,6 +33,7 @@ import {
 } from '../three/world';
 import { TurtleBubbleTrailSystem } from '../three/bubbleTrail';
 import { mergeStaticMeshes } from '../three/mergeStatic';
+import { applyDetailCulling } from '../three/detailCulling';
 import { oceanAudio } from '../audio/oceanAudio';
 
 // Module-scope reusable math helpers for Zero GC in the animation loop
@@ -608,6 +609,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
       : null;
     let fpsFrames = 0;
     let fpsSeconds = 0;
+    const cullStats = { checked: 0, hidden: 0 };
     if (fpsReadout) {
       fpsReadout.style.cssText =
         'position:fixed;top:4px;left:50%;transform:translateX(-50%);z-index:9999;' +
@@ -627,7 +629,8 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
         if (fpsSeconds >= 0.5) {
           fpsReadout.textContent =
             `${Math.round(fpsFrames / fpsSeconds)} fps · ` +
-            `${renderer.info.render.calls} draws · res ${pixelRatio.toFixed(2)}`;
+            `${renderer.info.render.calls} draws · ${cullStats.hidden} skipped · ` +
+            `res ${pixelRatio.toFixed(2)}`;
           fpsFrames = 0;
           fpsSeconds = 0;
         }
@@ -1778,6 +1781,7 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
 
         renderer.setViewport(0, 0, Math.floor(w * 0.5), h);
         renderer.setScissor(0, 0, Math.floor(w * 0.5), h);
+        applyDetailCulling(scene, splitCamMom, h);
         renderer.render(scene, splitCamMom);
 
         _vec3A
@@ -1791,12 +1795,14 @@ export const OceanCanvas = forwardRef<OceanCanvasHandle, OceanCanvasProps>((prop
 
         renderer.setViewport(Math.floor(w * 0.5), 0, Math.ceil(w * 0.5), h);
         renderer.setScissor(Math.floor(w * 0.5), 0, Math.ceil(w * 0.5), h);
+        applyDetailCulling(scene, splitCamBaby, h);
         renderer.render(scene, splitCamBaby);
 
         renderer.setScissorTest(false);
       } else {
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, w, h);
+        applyDetailCulling(scene, mainCamera, h, cullStats);
         renderer.render(scene, mainCamera);
       }
 
