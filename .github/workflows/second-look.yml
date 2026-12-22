@@ -32,9 +32,12 @@ jobs:
           SENSITIVE = re.compile(r"(backup|restore|hook|passw|secret|token|credential|\.env|auth|delete|remove|"
                                  r"selfupdate|update\.ps1|install|\.github/)", re.I)
           touched = [n for n in names if SENSITIVE.search(n)]
-          passed = re.search(r"^\s*Second look:\s*passed\b", body, re.I | re.M)
-          skipped = re.search(r"^\s*Second look:\s*skipped \(trivial\)", body, re.I | re.M)
-          notready = re.search(r"^\s*Second look:\s*not ready", body, re.I | re.M)
+          # Only what a reader sees counts: drop HTML comments and fenced code, then match whole lines.
+          seen = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+          seen = re.sub(r"(```|~~~).*?(\1)", "", seen, flags=re.S)
+          passed = re.search(r"^ {0,3}Second look:\s*passed\s*$", seen, re.I | re.M)
+          skipped = re.search(r"^ {0,3}Second look:\s*skipped \(trivial\)\s*$", seen, re.I | re.M)
+          notready = re.search(r"^ {0,3}Second look:\s*not ready", seen, re.I | re.M)
           if notready:
               sys.exit("Second look says NOT READY. Read the reason at the top of the pull request.")
           if passed:
