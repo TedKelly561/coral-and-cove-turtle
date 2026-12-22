@@ -1,0 +1,53 @@
+# Second look gate (Ted, Dec 22 2026). Shows a red or green "Second look" mark on every pull request.
+# Green = the body has a line "Second look: passed" (a fresh reviewer loaded the real thing) or, for tiny changes in
+# nothing sensitive, "Second look: skipped (trivial)". On a private repo of the free GitHub plan this is a visible mark,
+# not a lock: GitHub only lets a repo REQUIRE it with Pro or a public repo. Look for green before you merge.
+name: Second look
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the second-look line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+          body = os.environ.get("PR_BODY") or ""
+          files = json.loads(subprocess.check_output(
+              ["gh", "api", "--paginate", f"repos/{os.environ['REPO']}/pulls/{os.environ['PR_NUMBER']}/files?per_page=100"],
+              text=True).replace("][", ","))
+          names = [f["filename"] for f in files]
+          lines = sum(f["additions"] + f["deletions"] for f in files)
+          # Never skippable: backups, hooks, passwords/keys, deleting, the updater, this gate, CI.
+          SENSITIVE = re.compile(r"(backup|restore|hook|passw|secret|token|credential|\.env|auth|delete|remove|"
+                                 r"selfupdate|update\.ps1|install|\.github/)", re.I)
+          touched = [n for n in names if SENSITIVE.search(n)]
+          # Only what a reader sees counts: drop HTML comments and fenced code, then match whole lines.
+          seen = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+          seen = re.sub(r"(```|~~~).*?(\1)", "", seen, flags=re.S)
+          passed = re.search(r"^ {0,3}Second look:\s*passed\s*$", seen, re.I | re.M)
+          skipped = re.search(r"^ {0,3}Second look:\s*skipped \(trivial\)\s*$", seen, re.I | re.M)
+          notready = re.search(r"^ {0,3}Second look:\s*not ready", seen, re.I | re.M)
+          if notready:
+              sys.exit("Second look says NOT READY. Read the reason at the top of the pull request.")
+          if passed:
+              print("Second look: passed"); sys.exit(0)
+          if skipped:
+              if touched:
+                  sys.exit("Trivial skip is not allowed here, these files are sensitive: " + ", ".join(touched[:5]))
+              if lines > 40:
+                  sys.exit(f"Trivial skip is only for changes of 40 lines or fewer; this is {lines}.")
+              print("Second look skipped: trivial"); sys.exit(0)
+          sys.exit("No second look yet. A fresh reviewer must run the real thing and add the line "
+                   "'Second look: passed' (or 'Second look: not ready, because ...') at the top of the pull request.")
+          PY
