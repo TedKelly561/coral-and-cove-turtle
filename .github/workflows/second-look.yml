@@ -35,11 +35,11 @@ jobs:
                   break
               page, pos = dec.raw_decode(raw, pos)
               files += page
-          names = [f["filename"] for f in files]
+          names = [n for f in files for n in (f["filename"], f.get("previous_filename") or "") if n]
           lines = sum(f["additions"] + f["deletions"] for f in files)
 
           # Never skippable: backups, hooks, passwords/keys, deleting, the updater, this gate, CI.
-          SENSITIVE = re.compile(r"(backup|restore|hook|passw|secret|token|credential|\.env|auth|delete|remove|"
+          SENSITIVE = re.compile(r"(backup|restore|hook|passw|secret|token|credential|\.env|auth(?!or)|\.pem|\.key|id_rsa|\.pfx|\.p12|private.?key|delete|remove|"
                                  r"selfupdate|update\.ps1|install|\.github/)", re.I)
           touched = [n for n in names if SENSITIVE.search(n)]
 
