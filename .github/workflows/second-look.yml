@@ -1,11 +1,12 @@
-# Second look gate (Ted, Dec 22 2026). Shows a red or green "Second look" mark on every pull request.
-# Green = the body has a line "Second look: passed" (a fresh reviewer loaded the real thing) or, for tiny changes in
-# nothing sensitive, "Second look: skipped (trivial)". On a private repo of the free GitHub plan this is a visible mark,
-# not a lock: GitHub only lets a repo REQUIRE it with Pro or a public repo. Look for green before you merge.
+# Second look gate v2 (hub rule 31, Ted Dec 23 2026). Shows a red or green "Second look" mark on every pull request.
+# Green = the body has "Built by: <model>" and "Second look: passed (<reviewer model>)" where the reviewer is a
+# DIFFERENT AI family from the builder, or "Second look: skipped (trivial)" for tiny changes in nothing sensitive.
+# It reads what the PR says; it cannot prove which AI really did the review. On a private repo of the free GitHub
+# plan this is a visible mark, not a lock (only Pro or a public repo can REQUIRE it). Look for green before you merge.
 name: Second look
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
   pull-requests: read
@@ -13,7 +14,7 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - name: Check the second-look line
+      - name: Check the second-look lines
         env:
           GH_TOKEN: ${{ github.token }}
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -22,32 +23,114 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os, re, subprocess, sys
+
           body = os.environ.get("PR_BODY") or ""
-          files = json.loads(subprocess.check_output(
-              ["gh", "api", "--paginate", f"repos/{os.environ['REPO']}/pulls/{os.environ['PR_NUMBER']}/files?per_page=100"],
-              text=True).replace("][", ","))
+          raw = subprocess.check_output(
+              ["gh", "api", "--paginate", f"repos/{os.environ['REPO']}/pulls/{os.environ['PR_NUMBER']}/files?per_page=100"], text=True)
+          files, dec, pos = [], json.JSONDecoder(), 0
+          while pos < len(raw):                       # gh prints one JSON array per page, back to back
+              while pos < len(raw) and raw[pos].isspace():
+                  pos += 1
+              if pos >= len(raw):
+                  break
+              page, pos = dec.raw_decode(raw, pos)
+              files += page
           names = [f["filename"] for f in files]
           lines = sum(f["additions"] + f["deletions"] for f in files)
+
           # Never skippable: backups, hooks, passwords/keys, deleting, the updater, this gate, CI.
           SENSITIVE = re.compile(r"(backup|restore|hook|passw|secret|token|credential|\.env|auth|delete|remove|"
                                  r"selfupdate|update\.ps1|install|\.github/)", re.I)
           touched = [n for n in names if SENSITIVE.search(n)]
-          # Only what a reader sees counts: drop HTML comments and fenced code, then match whole lines.
-          seen = re.sub(r"<!--.*?-->", "", body, flags=re.S)
-          seen = re.sub(r"(```|~~~).*?(\1)", "", seen, flags=re.S)
-          passed = re.search(r"^ {0,3}Second look:\s*passed\s*$", seen, re.I | re.M)
-          skipped = re.search(r"^ {0,3}Second look:\s*skipped \(trivial\)\s*$", seen, re.I | re.M)
-          notready = re.search(r"^ {0,3}Second look:\s*not ready", seen, re.I | re.M)
+
+          # Which AI family a model name belongs to (hub rule 31: reviewer family must differ from builder family).
+          # A name that matches none of these is UNKNOWN and fails closed: add it here, in the same PR that needs it.
+          FAMILIES = {
+              "anthropic": ("claude", "sonnet", "opus", "haiku", "fable", "anthropic"),
+              "google": ("gemini", "gemma", "google", "nano-banana", "neon"),
+              "deepseek": ("deepseek",),
+              "openai": ("gpt", "openai", "chatgpt", "o1", "o3", "o4"),
+              "alibaba": ("qwen", "alibaba"),
+              "meta": ("llama",),
+              "mistral": ("mistral",),
+              "xai": ("grok", "xai"),
+              "thinkingmachines": ("inkling", "thinking machines"),
+          }
+
+
+          def parts(text):
+              """The separate model names in a line: 'Claude + qwen drafts, Gemini' -> three parts."""
+              return [p.strip() for p in re.split(r"\+|,|;|/|&|\band\b", text, flags=re.I) if p.strip()]
+
+
+          def families(text):
+              """Families named in `text`. A keyword counts only at the start of a word ('claude-haiku' yes, 'NotClaude' no)."""
+              t = text.lower()
+              return {fam for fam, keys in FAMILIES.items() if any(re.search(r"(?<![a-z0-9])" + re.escape(k), t) for k in keys)}
+
+
+          # Only what a reader sees counts. One pass over the lines, like a markdown renderer: fenced code (an unclosed fence
+          # runs to the end; a fence closes only with the same mark, at least as long, and nothing else on the line) and HTML
+          # comments (an unclosed one runs to the end) are dropped, whichever of the two comes first.
+          body = body.replace("\r", "\n")
+          out, fence, in_comment = [], None, False
+          for line in body.split("\n"):
+              if fence:
+                  if re.match(r"^ {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*$", line):
+                      fence = None
+                  continue
+              if in_comment:
+                  if "-->" not in line:
+                      continue
+                  line, in_comment = line.split("-->", 1)[1], False
+              m = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+              if m:
+                  fence = m.group(1)
+                  continue
+              # `<!--` inside an inline code span is just text: blank code spans (same length) before looking for comments
+              blank = re.sub(r"`[^`\n]*`", lambda m: "_" * len(m.group(0)), line)
+              while "<!--" in blank:
+                  a = blank.index("<!--")
+                  b = blank.find("-->", a + 4)
+                  if b < 0:
+                      line, blank, in_comment = line[:a], blank[:a], True
+                      break
+                  line, blank = line[:a] + line[b + 3:], blank[:a] + blank[b + 3:]
+              out.append(line)
+          seen = "\n".join(out)
+          A = re.I | re.M | re.A
+          notready = re.search(r"^ {0,3}Second look:[ \t]*not ready", seen, A)
+          skipped = re.search(r"^ {0,3}Second look:[ \t]*skipped \(trivial\)[ \t]*$", seen, A)
+          passed = re.search(r"^ {0,3}Second look:[ \t]*passed[ \t]*\(([^()\n]{3,80})\)[ \t]*$", seen, A)
+          plain = re.search(r"^ {0,3}Second look:[ \t]*passed[ \t]*$", seen, A)
+          built = re.findall(r"^ {0,3}Built by:[ \t]*([^\n]{3,200})$", seen, A)
+
           if notready:
               sys.exit("Second look says NOT READY. Read the reason at the top of the pull request.")
           if passed:
-              print("Second look: passed"); sys.exit(0)
+              reviewer = passed.group(1)
+              if not built:
+                  sys.exit("Add a line 'Built by: <model(s) that wrote this>' so the reviewer's family can be compared.")
+              built_text = " + ".join(built)
+              bf, rf = families(built_text), families(reviewer)
+              unknown = [p for p in parts(built_text) if not families(p)]
+              if not bf or unknown:
+                  sys.exit(f"Unknown builder model {unknown or built_text!r}. Name it as Claude, Gemini, DeepSeek, etc., or add it to FAMILIES.")
+              unknown = [p for p in parts(reviewer) if not families(p)]
+              if not rf or unknown:
+                  sys.exit(f"Unknown reviewer model {unknown or reviewer!r}. Name its family or add it to FAMILIES.")
+              if bf & rf:
+                  sys.exit(f"Reviewer ({reviewer}) is the same AI family as the builder ({built_text}): {sorted(bf & rf)}. "
+                           "Rule 31: a different family must review.")
+              print(f"Second look: passed ({reviewer}); builder {built_text}"); sys.exit(0)
+          if plain:
+              sys.exit("Say who reviewed: 'Second look: passed (reviewer model)'. A plain 'passed' no longer counts (rule 31).")
           if skipped:
               if touched:
                   sys.exit("Trivial skip is not allowed here, these files are sensitive: " + ", ".join(touched[:5]))
               if lines > 40:
                   sys.exit(f"Trivial skip is only for changes of 40 lines or fewer; this is {lines}.")
               print("Second look skipped: trivial"); sys.exit(0)
-          sys.exit("No second look yet. A fresh reviewer must run the real thing and add the line "
-                   "'Second look: passed' (or 'Second look: not ready, because ...') at the top of the pull request.")
+          sys.exit("No second look yet. A reviewer from a different AI family must run the real thing and add the lines "
+                   "'Built by: <model>' and 'Second look: passed (reviewer model)' (or 'Second look: not ready, because ...').")
           PY
