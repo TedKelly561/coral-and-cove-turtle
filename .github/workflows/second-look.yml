@@ -39,9 +39,9 @@ jobs:
           lines = sum(f["additions"] + f["deletions"] for f in files)
 
           # Never skippable: backups, hooks, passwords/keys, deleting, the updater, this gate, CI.
-          SENSITIVE = re.compile(r"(backup|restore|hook|passw|secret|token|credential|\.env|auth(?!or)|\.pem|\.key|id_rsa|\.pfx|\.p12|private.?key|delete|remove|"
+          SENSITIVE = re.compile(r"(backup|restore|hook|passw|secret|token|credential|\.env|auth(?!or)|\.pem|\.key|api.?keys?|ssh.?keys?|updater|\.circleci|\.gitlab-ci|jenkins|azure-pipelines|travis|id_rsa|\.pfx|\.p12|private.?key|delete|remove|"
                                  r"selfupdate|update\.ps1|install|\.github/)", re.I)
-          touched = [n for n in names if SENSITIVE.search(n)]
+          touched = [n for n in names if SENSITIVE.search(n)] + [f["filename"] for f in files if f.get("status") in ("removed", "renamed")]
 
           # Which AI family a model name belongs to (hub rule 31: reviewer family must differ from builder family).
           # A name that matches none of these is UNKNOWN and fails closed: add it here, in the same PR that needs it.
@@ -49,7 +49,7 @@ jobs:
               "anthropic": ("claude", "sonnet", "opus", "haiku", "fable", "anthropic"),
               "google": ("gemini", "gemma", "google", "nano-banana", "neon"),
               "deepseek": ("deepseek",),
-              "openai": ("gpt", "openai", "chatgpt", "o1", "o3", "o4"),
+              "openai": ("gpt", "openai", "chatgpt", "codex", "o1", "o3", "o4"),
               "alibaba": ("qwen", "alibaba"),
               "meta": ("llama",),
               "mistral": ("mistral",),
@@ -101,9 +101,9 @@ jobs:
           A = re.I | re.M | re.A
           notready = re.search(r"^ {0,3}Second look:[ \t]*not ready", seen, A)
           skipped = re.search(r"^ {0,3}Second look:[ \t]*skipped \(trivial\)[ \t]*$", seen, A)
-          passed = re.search(r"^ {0,3}Second look:[ \t]*passed[ \t]*\(([^()\n]{3,80})\)[ \t]*$", seen, A)
+          passed = re.search(r"^ {0,3}Second look:[ \t]*passed[ \t]*\(([^()\n]{2,80})\)[ \t]*$", seen, A)
           plain = re.search(r"^ {0,3}Second look:[ \t]*passed[ \t]*$", seen, A)
-          built = re.findall(r"^ {0,3}Built by:[ \t]*([^\n]{3,200})$", seen, A)
+          built = re.findall(r"^ {0,3}Built by:[ \t]*([^\n]{2,200})$", seen, A)
 
           if notready:
               sys.exit("Second look says NOT READY. Read the reason at the top of the pull request.")
